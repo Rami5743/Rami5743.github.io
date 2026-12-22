@@ -242,6 +242,7 @@
     padding: 0.2rem 0.6rem; cursor: pointer;
     transition: border-color .15s ease;
   }
+  .sorter button[hidden] { display: none; }
   .sorter button:hover { border-color: var(--accent); }
   .sorter button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .sorter button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
@@ -299,6 +300,7 @@
       <button type="button" data-sort="created"><span data-l="he">תאריך יצירה</span><span data-l="en" lang="en-US">Date created</span></button>
       <button type="button" data-sort="modified"><span data-l="he">עדכון אחרון</span><span data-l="en" lang="en-US">Last updated</span></button>
       <button type="button" data-sort="name"><span data-l="he">שם</span><span data-l="en" lang="en-US">Name</span></button>
+      <button type="button" data-sort="visits" hidden><span data-l="he">פופולריות</span><span data-l="en" lang="en-US">Popularity</span></button>
       <button type="button" class="sort-dir"><span class="arrow" aria-hidden="true"></span><span data-l="he"></span><span data-l="en" lang="en-US"></span></button>
     </div>
   </div>
@@ -340,8 +342,8 @@
   </footer>
 </div>
 <script>
-// Sorting the lists, each within itself: by date created, date of the last update, or name, each
-// either way. "Created" is the repository's creation on GitHub; "updated" is
+// Sorting the lists, each within itself: by date created, date of the last update, name,
+// or popularity (visits in the past year), each either way. "Created" is the repository's creation on GitHub; "updated" is
 // the newest commit on main, the branch every page is served from,
 // so work on side branches does not count. The dates written into the page
 // are refreshed from the GitHub API (see the end of this script) and stay as
@@ -353,18 +355,25 @@
   var sorter = document.querySelector(".sorter");
   if (!lists.length || !sorter) return;
   var root = document.documentElement;
-  var KEYS = { created: "asc", modified: "desc", name: "asc" };   // each key's default order
+  var KEYS = { created: "asc", modified: "desc", name: "asc", visits: "desc" };   // each key's default order
   var DEFAULT_KEY = "created";
   var WORDS = {
-    he: { created: "נוצר", modified: "עודכן",
-          desc: { date: "מהחדש לישן", name: "ת–א" }, asc: { date: "מהישן לחדש", name: "א–ת" } },
-    en: { created: "Created", modified: "Updated",
-          desc: { date: "Newest first", name: "Z–A" }, asc: { date: "Oldest first", name: "A–Z" } }
+    he: { created: "נוצר", modified: "עודכן", visits: "כניסות בשנה האחרונה:",
+          desc: { date: "מהחדש לישן", name: "ת–א", visits: "מהרב למעט" }, asc: { date: "מהישן לחדש", name: "א–ת", visits: "מהמעט לרב" } },
+    en: { created: "Created", modified: "Updated", visits: "Visits, past year:",
+          desc: { date: "Newest first", name: "Z–A", visits: "Most first" }, asc: { date: "Oldest first", name: "A–Z", visits: "Fewest first" } }
   };
 
   var q = new URLSearchParams(location.search);
   var key = KEYS[q.get("sort")] ? q.get("sort") : DEFAULT_KEY;
   var order = q.get("order") === "asc" || q.get("order") === "desc" ? q.get("order") : KEYS[key];
+
+  // Repository name -> visits in the past year; null until they are known.
+  // Until then an address that asks for popularity gets the default sort.
+  var visits = null;
+  function now() {
+    return key === "visits" && !visits ? { key: DEFAULT_KEY, order: KEYS[DEFAULT_KEY] } : { key: key, order: order };
+  }
 
   function lang() { return /^en/.test(root.lang) ? "en" : "he"; }
   function items() { return Array.prototype.slice.call(document.querySelectorAll("ul.links > li")); }
@@ -374,7 +383,7 @@
   }
 
   function renderDates() {
-    var l = lang(), w = WORDS[l];
+    var l = lang(), w = WORDS[l], key = now().key;
     var fmt = new Intl.DateTimeFormat(l === "en" ? "en-US" : "he-IL",
       l === "en" ? { month: "short", day: "numeric", year: "numeric" }
                  : { day: "numeric", month: "numeric", year: "numeric" });
@@ -388,14 +397,23 @@
         span.textContent = w[k] + " " + fmt.format(new Date(li.dataset[k]));
         box.appendChild(span);
       });
+      var n = key === "visits" ? visits[li.dataset.repo] : undefined;
+      if (n !== undefined) {
+        var v = document.createElement("span");
+        v.className = "key";
+        v.textContent = w.visits + " " + n.toLocaleString("en-US");
+        box.insertBefore(v, box.firstChild);
+      }
     });
   }
 
   function renderControls() {
+    var key = now().key, order = now().order;
+    sorter.querySelector('[data-sort="visits"]').hidden = !visits;
     sorter.querySelectorAll("[data-sort]").forEach(function (b) {
       b.setAttribute("aria-pressed", String(b.getAttribute("data-sort") === key));
     });
-    var kind = key === "name" ? "name" : "date";
+    var kind = key === "name" || key === "visits" ? key : "date";
     var dir = sorter.querySelector(".sort-dir");
     dir.querySelector(".arrow").textContent = order === "desc" ? "↓" : "↑";
     dir.querySelector('[data-l="he"]').textContent = WORDS.he[order][kind];
@@ -403,10 +421,16 @@
   }
 
   function sort() {
-    var l = lang();
+    var l = lang(), key = now().key, order = now().order;
     var collator = new Intl.Collator(l === "en" ? "en-US" : "he", { sensitivity: "base", numeric: true });
     var sign = order === "asc" ? 1 : -1;
     var sorted = items().sort(function (a, b) {
+      if (key === "visits") {
+        // A page whose count could not be read goes last, either way.
+        var x = visits[a.dataset.repo], y = visits[b.dataset.repo];
+        if ((x === undefined) !== (y === undefined)) return x === undefined ? 1 : -1;
+        return (x === undefined ? 0 : sign * (x - y)) || collator.compare(nameOf(a), nameOf(b));
+      }
       var c = key === "name"
         ? collator.compare(nameOf(a), nameOf(b))
         : Date.parse(a.dataset[key]) - Date.parse(b.dataset[key]);
@@ -480,6 +504,40 @@
 
   sorter.hidden = false;
   update();
+
+  // Visits in the past year, from GoatCounter's visitor counter. It answers
+  // only while "Allow adding visitor counts on your website" is on in the
+  // GoatCounter settings; without an answer the popularity button stays
+  // hidden. The first page is asked alone, so that a closed counter costs one
+  // request. A page never visited is a 404 whose body still says 0. Counts
+  // are of the page's own address, not of pages under it, and are kept for an
+  // hour per tab.
+  function countOf(li) {
+    var path = new URL(li.querySelector("a").href).pathname.replace(/\/+$/, "");
+    return fetch(DASHBOARD + "counter/" + encodeURIComponent(path) + ".json?start=year")
+      .then(function (res) { return res.ok || res.status === 404 ? res.json() : null; })
+      .then(function (c) {
+        if (!c || !/\d/.test(c.count)) return false;
+        found[li.dataset.repo] = +String(c.count).replace(/\D/g, "");
+        return true;
+      })
+      .catch(function () { return false; });
+  }
+  var VISITS = "repo-visits", found = {}, counted = load(sessionStorage, VISITS);
+  if (counted && Date.now() - counted.at < 60 * 60 * 1000) {
+    visits = counted.visits;
+    update();
+  } else {
+    var cards = items();
+    countOf(cards[0]).then(function (open) {
+      if (!open) return;
+      return Promise.all(cards.slice(1).map(countOf)).then(function (oks) {
+        visits = found;
+        if (oks.every(Boolean)) save(sessionStorage, VISITS, { at: Date.now(), visits: visits });
+        update();
+      });
+    });
+  }
 
   // Fresh dates from GitHub. One request lists the repositories, with each
   // one's creation date, default branch and last push. A repository whose last
